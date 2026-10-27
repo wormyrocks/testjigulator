@@ -1,0 +1,43 @@
+{
+  "_comment": "Dimensions in mm, taken from the manufacturer drawings in context/ (not from the STEP models, which place the tail above the board). Heights are measured from the jig PCB surface. body_d is the widest part above the board; tail is the peg that goes into the board. A pin with \"auto\": false can be chosen in preflight or placed by hand, but \"Automatic\" never picks it.",
+  "pins": [
+    {
+      "lcsc": "C5157236", "mpn": "YZP0265-12060-01", "mount": "tht",
+      "footprint": "pogo:CONN-TH_YZP0265-12060-01",
+      "body_d": 1.2, "flange_h": 0.0, "barrel_d": 1.2, "barrel_h": 3.8, "plunger_d": 0.8,
+      "free_h": 5.3, "work_h": 4.3, "limit_h": 4.0,
+      "tail_d": 0.6, "tail_l": 0.7, "pad_d": 1.5, "drill_d": 0.8, "force_gf": 20
+    },
+    {
+      "lcsc": "C5157308", "mpn": "YZ157015035P-01", "mount": "smd",
+      "footprint": "pogo:CONN-SMD_YZ157015035P-01",
+      "body_d": 2.0, "flange_h": 0.4, "barrel_d": 1.5, "barrel_h": 2.0, "plunger_d": 1.0,
+      "free_h": 3.0, "work_h": 2.2, "limit_h": 2.1,
+      "tail_d": 0.6, "tail_l": 0.5, "pad_d": 2.3, "drill_d": 0.75, "force_gf": 100
+    },
+    {
+      "lcsc": "C5157269", "mpn": "YZ227415084P-01", "mount": "smd",
+      "footprint": "pogo:SMD_BD2.0-D0.6",
+      "body_d": 2.0, "flange_h": 0.4, "barrel_d": 1.55, "barrel_h": 5.0, "plunger_d": 0.9,
+      "free_h": 7.0, "work_h": 6.0, "limit_h": 5.3,
+      "tail_d": 0.6, "tail_l": 1.4, "pad_d": 2.2, "drill_d": 0.7, "force_gf": 80
+    },
+    {
+      "lcsc": "C5157388", "mpn": "YZR0154-15039-02", "mount": "smd", "auto": false,
+      "footprint": "pogo:TESTPOINT-SMD_BD1.5-H3.9",
+      "body_d": 1.5, "flange_h": 0.5, "barrel_d": 1.2, "barrel_h": 2.7, "plunger_d": 0.75,
+      "free_h": 3.9, "work_h": 3.1, "limit_h": 2.9,
+      "tail_d": 0.0, "tail_l": 0.0, "pad_d": 1.6, "drill_d": 0.0, "force_gf": 50
+    }
+  ],
+  "_models_only": "Not offered by the generator; dimensions kept so a correct 3D model can be made (LCSC has none for this part).",
+  "models_only": [
+    {
+      "lcsc": "C5157421", "mpn": "YZ203115028R-03", "mount": "smd",
+      "footprint": "pogo:CONN-SMD_BD2.0-D1.6_YZ203115028R-03",
+      "body_d": 2.0, "flange_h": 0.4, "barrel_d": 1.5, "barrel_h": 1.9, "plunger_d": 1.0,
+      "free_h": 2.8, "work_h": 2.1, "limit_h": 2.0,
+      "tail_d": 0.0, "tail_l": 0.0, "pad_d": 2.5, "drill_d": 0.0, "force_gf": 120
+    }
+  ]
+}

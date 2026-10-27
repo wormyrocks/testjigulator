@@ -1,0 +1,16 @@
+[project]
+name = "testjigulator"
+version = "0.1.0"
+description = "Generate pogo-pin test jigs (KiCad PCB + FreeCAD holder) from a KiCad board"
+requires-python = ">=3.9"
+# Also needs KiCad's system `pcbnew` module, `kicad-cli`, and FreeCAD (freecadcmd or the AppImage).
+dependencies = ["PyQt6"]  # PySide6 works too
+
+[project.scripts]
+testjigulator = "testjigulator.cli:main"
+
+[tool.setuptools]
+packages = ["testjigulator"]
+
+[tool.setuptools.package-data]
+testjigulator = ["pins.json"]

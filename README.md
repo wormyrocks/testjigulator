@@ -8,7 +8,8 @@ Generates a pogo-pin test jig from a KiCad board:
 - optionally a **screw-down lid** that presses the DUT onto the pins.
 
 SMTSO-M3-1.5ET nuts (LCSC C2915632, 1.5 mm tall) soldered to the jig PCB locate the holder; M3 screws
-through the holder (and lid) clamp it.
+through the holder (and lid) clamp it. A DUT with its own mounting holes can be
+[screwed straight down](#screwing-the-dut-down-through-its-own-holes) instead.
 
 ## Workflow
 
@@ -51,13 +52,63 @@ one). The model is referenced as `${KIPRJMOD}/board-jig-holder.step`, so it foll
 The footprint's type is "unspecified", so KiCad's 3D viewer only draws the holder when models of
 unspecified-type footprints are switched on in its appearance panel.
 
+### Screwing the DUT down through its own holes
+
+In the **DUT's schematic**, give the mounting hole's symbol a field:
+
+| Field name | Value |
+|---|---|
+| `Jig` | `screw` |
+
+(Symbol properties → add a field; hide it if you like. Case doesn't matter.) The jig then gets an
+SMTSO-M3 nut right under that hole, and an M3 screw goes through the DUT and the holder into it.
+
+- The schematic is read directly from the saved files (`<board>.kicad_sch` and its sub-sheets), so
+  the mark counts at once. Update PCB from Schematic also carries the field onto the footprint, which is
+  what is used if the board has no schematic beside it. Where they differ, the schematic wins.
+- The hole must be at least 3.0 mm. `check` also reports a marked symbol with no hole on the board, a pin
+  or part too close to the nut, a part under the screw head, and any other value of the field.
+- With two or more marked holes the corner nuts are left out, which makes the holder and jig PCB
+  smaller. They stay if hold-down is set to the lid, which needs screws of its own; "Put nuts at the holder
+  corners" in preflight adds them anyway. With no room beside the DUT, the two tooling pegs go under it.
+- **The nut is live.** The screw joins a plated hole to the nut, so the nut's pad is put on that
+  hole's net (`GND`, usually) if a pin already brings that net to the jig.
+
+### Leaving the holder open for a cable
+
+Draw a closed shape on the **DUT board's `User.Eco1`** layer, in the PCB editor. The holder, and the lid if there
+is one, are left open inside it, all the way from the jig PCB up. Start it a little inside the board edge at the
+connector and run it out past the holder; make it as wide as the cable's plug (a USB-C overmold is up to 12.35 mm wide).
+
+- Rectangles, circles and polygons work, and so do lines and arcs joined end to end. The centre of the line is the
+  boundary; width and dash style don't matter. Shapes inside footprints are not read.
+- There is no height to give: a plug is usually taller than the holder wall and reaches below the board, so a full-height
+  opening is what it needs. The jig PCB itself is not cut.
+- `check` lists every cutout, and complains about lines that don't close, a shape that misses the holder, and one that runs
+  into a pin, a nut or the header.
+- If the board uses `User.Eco1` for something else, turn this off in preflight (`"cutouts": false`).
+
+### The header, and boards with many test points
+
+"Rows per edge" is 1 to 8 or automatic (the fewest that fit); "Jig edge" is one edge, or left and right,
+or top and bottom. More than two rows become several standard 1- or 2-row headers side by side,
+each row with its own label column. In the config: `"header": {"rows": "auto", "edge": "left+right", ...}`.
+A header that is still too long is a warning that says how many rows it needs.
+
+Pin order "by position" sends each test point to the nearer of two edges and keeps neighbours together, which is
+the easiest to route. By reference or label, one header fills up after another.
+
+Because a rebuild never moves header pins, changing rows or edge on an existing jig board only affects
+*new* pins. To lay the header out afresh, delete the header pins (or the whole jig board) and build again.
+
 ### Editing the jig board afterwards
 
 Route the board in KiCad as usual. Nothing is grouped; every generated item is an ordinary
 footprint with a hidden `Jig` field that tells a rebuild what to do with it:
 
 - **Pogo pins, nuts, tooling holes, holder** (`Jig=managed`, locked) are replaced on every build,
-  so they always match the DUT.
+  so they always match the DUT. The DUT keeps its place on the sheet: a header strip that gets wider grows
+  outward.
 - **Header pins** (`Jig=header`) are one single-pin 2.54 mm header per net: a bare pad (the stock
   silkscreen box and pin-1 mark are stripped), square for ground nets and round for the rest. The
   label is the footprint's value on the silkscreen in 0.6 mm text, as test point reference then
@@ -69,8 +120,8 @@ footprint with a hidden `Jig` field that tells a rebuild what to do with it:
   you change it, it is yours; a build warns if the jig has outgrown it.
 
 Your tracks, zones and anything else you add are left alone; nets are matched by name, so routing
-stays attached when a test point only moves. The SMTSO nut pads carry no signal (each is on the
-`unconnected-(N1-Pad1)` net KiCad gives an unconnected schematic pin). Close the jig project in
+stays attached when a test point only moves. SMTSO nuts beside the DUT carry no signal (each is on the
+`unconnected-(N1-Pad1)` net KiCad gives an unconnected schematic pin); one under a DUT hole is on that hole's net. Close the jig project in
 KiCad before rebuilding, or KiCad will overwrite the new files when you next save.
 
 **Adding circuitry (buttons, sensors, LEDs).** The jig is a KiCad project with a schematic. The
@@ -234,9 +285,11 @@ freecadcmd -c "exec(open('testjigulator/pin_models_fc.py').read())"   # from the
 - **Pockets** follow each part's plan-view outline (convex hull) plus clearance, as deep as the
   part. Parts closer than 1 mm share a pocket so no thin ribs are left. Far-side parts that
   overhang the board edge notch the nest lip.
+- **Board thickness** is read from the DUT, not assumed to be 1.6 mm, and sets the screw lengths, the lid's
+  reach and the fit check. If the thickness setting disagrees with the stackup, the stackup is used, with a warning.
 - **Bores** closer than the minimum wall are joined into a slot.
 - **Registration.** Nut bodies fit bores in the holder; two printed pegs on the holder underside
-  drop into 3.0 mm holes in the jig PCB.
+  drop into 3.0 mm holes in the jig PCB, beside the DUT or, if the holder has no margin there, under it.
 - **Lid.** A plate on the holder top, open in the middle, pressing a rim just inside the board
   edge, with through-pockets for far-side parts under the rim. It uses the same screws and nuts.
 
@@ -249,6 +302,8 @@ freecadcmd -c "exec(open('testjigulator/pin_models_fc.py').read())"   # from the
   the jig PCB while keeping at least 2 mm of thread in the nut.
 - Part names are guessed by overlap with footprints, because the STEP export doesn't label
   solids. A solid can be listed under a neighbour's reference in "parts not fitted".
+- The nest lip runs across connectors that end flush with the board edge (a mid-mount USB socket), so a cable
+  can't be plugged in unless you draw a cutout there. Only parts that overhang the edge get an opening by themselves.
 - Only the board's outer outline is used; internal cutouts are ignored.
 - No thin-wall scan of the printed parts. The fit check finds overlaps, not fragile features.
 - One probed side per jig. The config stores the side so a double-sided jig can be added.

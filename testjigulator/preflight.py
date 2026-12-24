@@ -12,7 +12,7 @@ try:
     from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
     from PyQt6.QtGui import QAction, QBrush, QColor, QFont, QKeySequence, QPainter, QPen, QPolygonF
     from PyQt6.QtWidgets import (
-        QApplication, QComboBox, QDoubleSpinBox, QFormLayout, QGraphicsEllipseItem, QGraphicsItem, QGraphicsScene,
+        QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGraphicsEllipseItem, QGraphicsItem, QGraphicsScene,
         QGraphicsSimpleTextItem, QGraphicsView, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QListWidget,
         QListWidgetItem, QMainWindow, QMessageBox, QPushButton, QScrollArea, QSpinBox, QSplitter, QTableWidget,
         QTableWidgetItem, QVBoxLayout, QWidget)
@@ -20,16 +20,17 @@ except ImportError:
     from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
     from PySide6.QtGui import QAction, QBrush, QColor, QFont, QKeySequence, QPainter, QPen, QPolygonF
     from PySide6.QtWidgets import (
-        QApplication, QComboBox, QDoubleSpinBox, QFormLayout, QGraphicsEllipseItem, QGraphicsItem, QGraphicsScene,
+        QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGraphicsEllipseItem, QGraphicsItem, QGraphicsScene,
         QGraphicsSimpleTextItem, QGraphicsView, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QListWidget,
         QListWidgetItem, QMainWindow, QMessageBox, QPushButton, QScrollArea, QSpinBox, QSplitter, QTableWidget,
         QTableWidgetItem, QVBoxLayout, QWidget)
 
 from . import config, dut
+from .plan import JIG_PCB_THICKNESS
 
 C = dict(use="#2e9e5b", skip="#9aa3a0", undecided="#e0a020", error="#d43c3c", warning="#e07a20",
          board="#1f5a3d", part="#5b7fb0", pad="#c9a227", holder="#8fa3b5", jig="#2f7d55", nut="#c9a227",
-         brass="#c9a227", dut="#2c5f9e", ink="#20262a")
+         brass="#c9a227", dut="#2c5f9e", screw="#b06fd0", ink="#20262a")
 LEVEL_ICON = {"error": "✖", "warning": "▲", "info": "•"}
 PRINT_LABELS = [("bore_clearance", "Pin bore clearance (radial)"), ("pocket_clearance", "Part pocket clearance"),
                 ("edge_clearance", "Board edge clearance"), ("min_wall", "Minimum wall"),
@@ -104,17 +105,17 @@ class StackView(QWidget):
             g.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No pin fits. See the issues below.")
             return
         pin, seat, (tall, tall_ref) = r["pin"], r["seat_h"], r["tallest"]
-        thk = self.thickness
+        thk, jig = self.thickness, JIG_PCB_THICKNESS
         text_h = 127
-        s = min((self.height() - text_h - 24) / (seat + 2 * thk), (self.width() - 32) / 13.5, 26)  # px per mm
-        base = self.height() - 14 - thk * s                          # y of the jig PCB top face
+        s = min((self.height() - text_h - 24) / (seat + thk + jig), (self.width() - 90) / 13.5, 26)  # px per mm
+        base = self.height() - 14 - jig * s                          # y of the jig PCB top face
         x0, cx, px = 16, 16 + 3.2 * s, 16 + 9.5 * s
         w = 13.5 * s
 
         def box(x, y_mm, wid, h_mm, color):
             g.fillRect(QRectF(x, base - (y_mm + h_mm) * s, wid, h_mm * s), QColor(color))
 
-        box(x0, -thk, w, thk, C["jig"])
+        box(x0, -jig, w, jig, C["jig"])
         box(x0, 0, w, seat, C["holder"])
         bore = (pin["body_d"] + 0.3) * s
         g.fillRect(QRectF(cx - bore / 2, base - seat * s, bore, seat * s), self.palette().window())
@@ -128,11 +129,12 @@ class StackView(QWidget):
         box(cx - pin["plunger_d"] * s / 2, pin["barrel_h"], pin["plunger_d"] * s, seat - pin["barrel_h"], C["brass"])
         if pin["tail_l"]:   # the peg below the flange, shown in its drilled hole (SMD "P" pins have one too)
             hole = pin["drill_d"] * s
-            g.fillRect(QRectF(cx - hole / 2, base, hole, thk * s), self.palette().window())
+            g.fillRect(QRectF(cx - hole / 2, base, hole, jig * s), self.palette().window())
             box(cx - pin["tail_d"] * s / 2, -pin["tail_l"], pin["tail_d"] * s, pin["tail_l"], C["brass"])
         box(x0, seat, w, thk, C["dut"])
 
         g.setPen(self.palette().windowText().color())
+        g.drawText(QPointF(x0 + w + 4, base - (seat + thk / 2) * s + 5), "%.2f mm" % thk)
         lines = ["%s  (%s, %s)" % (pin["mpn"], pin["lcsc"], pin["mount"].upper()),
                  "Seat height (pin working height): %.2f mm" % seat,
                  ("Peg Ø%.1f × %.1f mm in a %.2f mm hole" % (pin["tail_d"], pin["tail_l"], pin["drill_d"]))
@@ -202,7 +204,8 @@ class Preflight(QMainWindow):
         legend = QLabel("&nbsp;&nbsp;&nbsp;" + " &nbsp; ".join(
             '<span style="color:%s">●</span> %s' % (C[k], t) for k, t in (
                 ("use", "gets a pin"), ("skip", "skipped"), ("undecided", "undecided"),
-                ("error", "red ring: error"), ("warning", "orange ring: warning"), ("nut", "SMTSO nut (drag)"))))
+                ("error", "red ring: error"), ("warning", "orange ring: warning"), ("nut", "SMTSO nut (drag)"),
+                ("screw", "nut under a DUT hole marked Jig = screw"))))
         tb.addWidget(legend)
         self.resize(1400, 900)
         self.refresh()
@@ -260,23 +263,37 @@ class Preflight(QMainWindow):
 
         g = self.group("Registration and hold-down")
         self.hold = QComboBox()
-        self.hold.addItem("None (press by hand)", "none")
+        self.hold.addItem("None (by hand, or the board's own Jig = screw holes)", "none")
         self.hold.addItem("Screw-down lid (M3 into the nuts)", "screws")
         self.hold.setCurrentIndex(max(0, self.hold.findData(cfg["hold_down"])))
         self.hold.currentIndexChanged.connect(lambda: self.set("hold_down", self.hold.currentData()))
         g.addRow("Hold-down", self.hold)
-        b = QPushButton("Reset SMTSO nuts to the corners")
-        b.clicked.connect(lambda: self.set("smtso", None, refit=True))
-        g.addRow(b)
+        row = QHBoxLayout()
+        for text, fn in (("Reset SMTSO nuts", lambda: None),
+                         ("Put nuts at the holder corners", lambda: config.corner_nuts(self.board, self.cfg["print"]))):
+            b = QPushButton(text)
+            b.clicked.connect(lambda _, fn=fn: self.set("smtso", fn(), refit=True))
+            row.addWidget(b)
+        g.addRow(row)
+        cut = QCheckBox("Leave the holder open inside shapes drawn on the board's User.Eco1 layer")
+        cut.setChecked(cfg["cutouts"])
+        cut.toggled.connect(lambda on: self.set("cutouts", on))
+        g.addRow(cut)
+        note = QLabel("To screw the board down through one of its own holes, give the hole's symbol the field "
+                      "Jig = screw in the schematic. With two or more, the corner nuts are left out unless there is a lid.")
+        note.setWordWrap(True)
+        g.addRow(note)
 
         g = self.group("Breakout header (2.54 mm)")
         hdr = cfg["header"]
-        self.rows = QSpinBox(minimum=1, maximum=2, value=hdr["rows"])
-        self.rows.valueChanged.connect(lambda v: self.set_in("header", "rows", v))
-        g.addRow("Rows", self.rows)
+        self.rows = QSpinBox(minimum=0, maximum=config.HEADER_MAX_ROWS)   # 0 stands for "auto"
+        self.rows.setSpecialValueText("Automatic")
+        self.rows.setValue(0 if hdr["rows"] == "auto" else hdr["rows"])
+        self.rows.valueChanged.connect(lambda v: self.set_in("header", "rows", v or "auto", refit=True))
+        g.addRow("Rows per edge", self.rows)
         self.edge = QComboBox()
-        for e in ("right", "left", "top", "bottom"):
-            self.edge.addItem(e.capitalize(), e)
+        for e in config.HEADER_EDGES:
+            self.edge.addItem(e.capitalize().replace("+", " and "), e)
         self.edge.setCurrentIndex(self.edge.findData(hdr["edge"]))
         self.edge.currentIndexChanged.connect(lambda: self.set_in("header", "edge", self.edge.currentData(), refit=True))
         g.addRow("Jig edge", self.edge)
@@ -477,6 +494,10 @@ class Preflight(QMainWindow):
         for o in b["outlines"]:
             it = sc.addPolygon(QPolygonF([QPointF(x, y) for x, y in o]), pen("#0e3524"), QBrush(QColor(C["board"])))
             it.setZValue(-1)
+        for poly in r["cutouts"]:
+            it = sc.addPolygon(QPolygonF([QPointF(x, y) for x, y in poly]), pen(C["error"], 1.5, Qt.PenStyle.DashLine), QBrush(QColor(255, 255, 255, 90)))
+            it.setZValue(7)
+            it.setToolTip("Cutout from User.Eco1: holder and lid are left open here")
         for p in b["pads"]:
             if side in p["sides"]:
                 box = QRectF(p["x"] - p["w"] / 2, p["y"] - p["h"] / 2, p["w"], p["h"])
@@ -493,8 +514,10 @@ class Preflight(QMainWindow):
                 rect(p["box"], pen("#32496b"), shade, 2)
 
         jx0, jy0, jx1, jy1 = r["jig"]
-        rect(r["strip"], pen(C["ink"]), QColor(40, 46, 50, 110), -1)
-        self.text("header + labels", r["strip"][0] + 0.4, r["strip"][1] + 0.3, 1.3, C["ink"])
+        for bank in r["header"]["banks"]:
+            rect(bank["strip"], pen(C["ink"]), QColor(40, 46, 50, 110), -1)
+            self.text("header, %d row%s" % (bank["rows"], "s" if bank["rows"] > 1 else ""),
+                      bank["strip"][0] + 0.4, bank["strip"][1] + 0.3, 1.3, C["ink"])
 
         pin = r["pin"]
         body_r = (pin["body_d"] / 2 + cfg["print"]["bore_clearance"]) if pin else 0.5
@@ -525,6 +548,11 @@ class Preflight(QMainWindow):
             hole.setPen(pen("#5c4a10"))
             sc.addItem(n)
             self.nut_items.append(n)
+        for s in r["screws"]:   # fixed by the DUT, so not draggable
+            for rad, color in ((nut_r, C["screw"]), (s["drill"] / 2, "#ffffff")):
+                it = sc.addEllipse(QRectF(s["x"] - rad, s["y"] - rad, 2 * rad, 2 * rad), pen("#4b2a5c", 1.5), QBrush(QColor(color)))
+                it.setZValue(8)
+                it.setToolTip("%s: M3 screw through the DUT into a nut on the jig (Jig = screw)" % s["ref"])
         sc.setSceneRect(QRectF(jx0 - 4, jy0 - 4, jx1 - jx0 + 8, jy1 - jy0 + 8))
 
     def fit(self):

@@ -25,13 +25,13 @@ import pcbnew
 
 from . import config, sch_gen
 
-ORIGIN = (40.0, 40.0)  # where the jig's top-left corner sits on the KiCad sheet, mm
+ORIGIN = (40.0, 40.0)  # where the jig's top-left corner sits on the KiCad sheet, mm; see _keep_place
 SHADOW_EDGE_W, SHADOW_DRILL_W = 0.15, 0.10  # silkscreen line widths for the DUT shadow, mm
 MODEL_OPACITY = 0.7                         # printed parts show 30 % transparent in the 3D viewer
 GROUP = "testjigulator"   # earlier versions grouped their output; still recognised so old boards update
 FIELD = "Jig"
 HEADER_LIB, HEADER_FP = "Connector_PinHeader_2.54mm", "PinHeader_1x01_P2.54mm_Vertical"
-PITCH = 2.54
+PITCH = config.PITCH
 LABEL_GAP = 1.3   # pad centre to the start of its label
 TRACK_W, KICAD_TRACK_W = 0.3, 0.2   # default netclass width to set, and the KiCad default it replaces
 LIB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")
@@ -141,6 +141,20 @@ def _find_existing(board):
         else:
             items[fp.m_Uuid.AsString()] = fp
     return items, groups, headers
+
+
+def _keep_place(items, plan):
+    """Move ORIGIN so the DUT stays where the last build put it on the sheet. A header strip that
+    gets wider on the left or top then grows outward instead of shifting pins off their tracks."""
+    global ORIGIN
+    for fp in items.values():
+        if fp.GetClass() != "FOOTPRINT" or fp.GetReference() != "HOLDER1":
+            continue
+        ends = [q for g in fp.GraphicalItems() if g.GetLayer() == pcbnew.F_SilkS and g.GetClass() == "PCB_SHAPE"
+                and g.GetShape() == pcbnew.SHAPE_T_SEGMENT for q in (g.GetStart(), g.GetEnd())]
+        new = [q for o in plan["outlines"] for q in o]
+        if ends and new:
+            ORIGIN = tuple(round(pcbnew.ToMM(min(q[k] for q in ends)) - min(q[k] for q in new), 4) for k in (0, 1))
 
 
 def _set_model(fp, pin):
@@ -309,6 +323,7 @@ def generate(plan):
     if os.path.exists(path):
         board = pcbnew.LoadBoard(path)
         old, old_groups, old_headers = _find_existing(board)
+        _keep_place(old, plan)
         report.append("updated " + path)
     else:
         board = pcbnew.NewBoard(path)
@@ -368,8 +383,9 @@ def generate(plan):
         place(fp, p["u"], p["v"], p["net"])
         linked.append((fp, "pogo", p["net"]))
 
-    # Nuts are mechanical only: plated for solder.
-    for i, (u, v) in enumerate(plan["nuts"], 1):
+    # Nuts: plated for solder. One under a plated DUT hole is on that hole's net, because the screw
+    # connects the two; the rest are mechanical only.
+    for i, ((u, v), nut_net) in enumerate(zip(plan["nuts"], plan["nut_nets"]), 1):
         s = plan["smtso"]
         fp = _hole_footprint(board, s["mpn"], "N%d" % i, s["pad_d"], s["hole_d"], True)
         fp.SetAttributes(pcbnew.FP_SMD)
@@ -377,10 +393,10 @@ def generate(plan):
         fp.GetField("LCSC Part").SetVisible(False)
         if nut_model:
             fp.Models().push_back(nut_model)
-        # On no signal net; the name is the one KiCad gives an unconnected schematic pin, so the
+        # Without a net, the name is the one KiCad gives an unconnected schematic pin, so the
         # board agrees with the schematic.
-        place(fp, u, v, "unconnected-(N%d-Pad1)" % i)
-        linked.append((fp, "nut", ""))
+        place(fp, u, v, nut_net or "unconnected-(N%d-Pad1)" % i)
+        linked.append((fp, "nut", nut_net))
         mechanical += [fp] if i == 1 else []
     for i, (u, v) in enumerate(plan["pegs"], 1):
         fp = _hole_footprint(board, "ToolingHole_%gmm" % plan["peg"]["hole_d"], "MH%d" % i,
@@ -391,7 +407,7 @@ def generate(plan):
     _save_to_jig_lib(plan["out_dir"], mechanical)
 
     refs = [fp.GetReference() for fp in board.GetFootprints()]
-    kept, added, dropped, headers = _header(plan, header_pin, old_headers, place, refs)
+    kept, added, dropped, headers = _header(plan, header_pin, old_headers, place, refs, report)
     # 2.54 mm grid through the header: the editor's grid origin sits on the first header pin.
     board.GetDesignSettings().SetGridOrigin(headers[0].GetPosition())
     linked = [(fp, "header", p["net"]) for fp, p in zip(headers, plan["header"]["pins"])] + linked
@@ -437,36 +453,53 @@ def generate(plan):
     return path, report, plan["extra_pins"]
 
 
-def _header(plan, template, existing, place, refs):
+def _header(plan, template, existing, place, refs, report):
     """One single-pin header per net, each carrying its label, so pins can be re-ordered by hand.
 
     Pins already on the board stay exactly where they are. New ones take the first free slot of
-    the default layout. New pins are numbered past every J on the board (the designer's
+    their bank (one 1- or 2-row strip along a jig edge), or of any bank once theirs is full. New pins are numbered past every J on the board (the designer's
     connectors included). Returns (kept, added, footprints to remove, header footprints in pin order).
     """
-    hdr = plan["header"]
-    rows, edge, strip = hdr["rows"], hdr["edge"], hdr["strip"]
-    vertical = edge in ("left", "right")
-    pins = hdr["pins"]
-    cols = -(-len(pins) // rows)
-    a0, a1 = (strip[1], strip[3]) if vertical else (strip[0], strip[2])
-    c0, c1 = (strip[0], strip[2]) if vertical else (strip[1], strip[3])
-    start = (a0 + a1) / 2 - PITCH * (cols - 1) / 2
-    for fps in existing.values():   # stay on the pitch of the pins already there
-        pos = fps[0].GetPosition()
-        at = pcbnew.ToMM(pos.y) - ORIGIN[1] if vertical else pcbnew.ToMM(pos.x) - ORIGIN[0]
-        start += (at - start + PITCH / 2) % PITCH - PITCH / 2
-        break
-    outer_is_low = edge in ("left", "top")
-    # Across the strip: a single row hugs the board edge with labels on the holder side;
-    # two rows sit in the middle with a label column on each side.
-    base = ((c0 + 2.27) if outer_is_low else (c1 - 2.27)) if rows == 1 else (c0 + c1) / 2 - PITCH / 2
+    hdr, pins = plan["header"], plan["header"]["pins"]
 
-    def slot(i):
-        """(u, v, label side) of the i-th default position; side is -1 / +1 across the strip."""
-        along, across = start + PITCH * (i // rows), base + PITCH * (i % rows)
-        side = (1 if outer_is_low else -1) if rows == 1 else (-1 if i % rows == 0 else 1)
-        return ((across, along) if vertical else (along, across)) + (side,)
+    def bank_slots(bank):
+        """(slots on the board, slots past the end of the edge) of a bank as (u, v, label side, vertical);
+        side is -1 / +1 across the strip. The centred default columns come first, then what is left of the edge."""
+        rows, edge, strip, cols = bank["rows"], bank["edge"], bank["strip"], hdr["cols"]
+        vertical, outer_is_low = edge in ("left", "right"), edge in ("left", "top")
+        a0, a1 = (strip[1], strip[3]) if vertical else (strip[0], strip[2])
+        c0, c1 = (strip[0], strip[2]) if vertical else (strip[1], strip[3])
+        start = (a0 + a1) / 2 - PITCH * (cols - 1) / 2
+        for fps in existing.values():   # stay on the pitch of the pins already there
+            pos = fps[0].GetPosition()
+            at = pcbnew.ToMM(pos.y) - ORIGIN[1] if vertical else pcbnew.ToMM(pos.x) - ORIGIN[0]
+            start += (at - start + PITCH / 2) % PITCH - PITCH / 2
+            break
+        # Across the strip: a single row hugs the outer side with labels on the holder side;
+        # two rows sit in the middle with a label column on each side.
+        base = ((c0 + 2.27) if outer_is_low else (c1 - 2.27)) if rows == 1 else (c0 + c1) / 2 - PITCH / 2
+        room = int((a1 - a0) / PITCH) + 1
+        on, off = [], []
+        for col in list(range(cols + room)) + list(range(-1, -room, -1)) + list(range(cols + room, cols + room + len(pins))):
+            along = start + PITCH * col
+            for row in range(rows):
+                across = base + PITCH * row
+                side = (1 if outer_is_low else -1) if rows == 1 else (-1 if row == 0 else 1)
+                (on if a0 + 1.0 <= along <= a1 - 1.0 else off).append(
+                    ((across, along) if vertical else (along, across)) + (side, vertical))
+        return on, off
+
+    slots = [bank_slots(b) for b in hdr["banks"]]
+    spilled = []
+
+    def free_slot(bank):
+        order = ([slots[bank]] if bank is not None else []) + slots
+        for s in [s for on, _ in order for s in on] + [s for _, off in order for s in off]:
+            if not any(abs(s[0] - u) < 1.0 and abs(s[1] - v) < 1.0 for u, v in taken):
+                if any(s in off for _, off in slots):
+                    spilled.append(s)
+                return s
+        raise RuntimeError("no free header slot")
 
     pool = {n: list(fps) for n, fps in existing.items()}
     keep = [pool[p["net"]].pop(0) if pool.get(p["net"]) else None for p in pins]
@@ -474,13 +507,11 @@ def _header(plan, template, existing, place, refs):
     taken = [(pcbnew.ToMM(fp.GetPosition().x) - ORIGIN[0], pcbnew.ToMM(fp.GetPosition().y) - ORIGIN[1])
              for fp in keep if fp is not None]
     numbers = [int(r[1:]) for r in refs if r[:1] == "J" and r[1:].isdigit()]
-    next_ref, next_slot, placed = max(numbers + [0]) + 1, 0, []
+    next_ref, placed = max(numbers + [0]) + 1, []
 
     for p, fp in zip(pins, keep):
         if fp is None:
-            while any(abs(slot(next_slot)[0] - u) < 1.0 and abs(slot(next_slot)[1] - v) < 1.0 for u, v in taken):
-                next_slot += 1
-            u, v, side = slot(next_slot)
+            u, v, side, vertical = free_slot(p.get("bank"))
             taken.append((u, v))
             fp = template.Duplicate(False).Cast()
             fp.SetFPID(pcbnew.LIB_ID(HEADER_LIB, HEADER_FP))
@@ -508,6 +539,16 @@ def _header(plan, template, existing, place, refs):
         else:
             _dress_header(fp, p)
         placed.append(fp)
+    hb, (w, h) = plan["holder"], plan["size"]
+    lost = [fp.GetReference() for fp, (u, v) in zip([k for k in keep if k is not None], taken)
+            if hb[0] < u < hb[2] and hb[1] < v < hb[3] or not (0 < u < w and 0 < v < h)]
+    if spilled:
+        report.append("WARNING: %d header pin(s) did not fit along the edge and hang off the board. Use more rows or a second "
+                      "edge." % len(spilled))
+    if lost:
+        report.append("WARNING: %d header pin(s) kept from the last build are now under the holder or off the board: %s. Move "
+                      "them, or delete them and build again to have them laid out afresh." % (
+                          len(lost), ", ".join(lost[:8]) + ("…" if len(lost) > 8 else "")))
     kept = sum(k is not None for k in keep)
     return kept, len(pins) - kept, dropped, placed
 

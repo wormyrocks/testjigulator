@@ -7,6 +7,7 @@ which must not share a process with Qt) and caches the result under ~/.cache/tes
 import glob
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -16,8 +17,61 @@ import sys
 import tempfile
 
 CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "testjigulator")
-CACHE_VERSION = 2  # bump when the cached structure changes
+CACHE_VERSION = 4  # bump when the cached structure changes
 TP_REF = re.compile(r"^TP\d+$")
+JIG_FIELD = "jig"   # symbol / footprint field (any case) that tells the jig what a part is for
+
+
+def _closed_shapes(board, layer):
+    """(polygons [[x, y], ...], number of open ends) drawn on `layer` as board graphics.
+
+    Rectangles, circles and polygons count as they are; lines, arcs and curves are joined end to end.
+    The line's centre is the boundary; its width and style don't matter.
+    """
+    import pcbnew
+
+    mm = pcbnew.ToMM
+    polys, chains = [], []
+    for d in board.GetDrawings():
+        if d.GetLayer() != layer or d.GetClass() != "PCB_SHAPE":
+            continue
+        kind = d.GetShape()
+        if kind == pcbnew.SHAPE_T_RECT:
+            polys.append([[mm(p.x), mm(p.y)] for p in d.GetRectCorners()])
+        elif kind == pcbnew.SHAPE_T_POLY:
+            ps = d.GetPolyShape()
+            for i in range(ps.OutlineCount()):
+                o = ps.Outline(i)
+                polys.append([[mm(o.CPoint(k).x), mm(o.CPoint(k).y)] for k in range(o.PointCount())])
+        elif kind == pcbnew.SHAPE_T_CIRCLE:
+            c, r = d.GetCenter(), mm(d.GetRadius())
+            polys.append([[mm(c.x) + r * math.cos(math.pi * k / 24), mm(c.y) + r * math.sin(math.pi * k / 24)] for k in range(48)])
+        elif kind == pcbnew.SHAPE_T_ARC:
+            c, s, sweep = d.GetCenter(), d.GetStart(), d.GetArcAngle().AsRadians()
+            r, a0 = math.hypot(s.x - c.x, s.y - c.y), math.atan2(s.y - c.y, s.x - c.x)
+            n = max(2, math.ceil(abs(sweep) / 0.13))
+            chains.append([[mm(c.x) + mm(r) * math.cos(a0 + sweep * k / n), mm(c.y) + mm(r) * math.sin(a0 + sweep * k / n)]
+                           for k in range(n + 1)])
+        elif kind == pcbnew.SHAPE_T_BEZIER:
+            chains.append([[mm(p.x), mm(p.y)] for p in d.GetBezierPoints()])
+        else:
+            chains.append([[mm(d.GetStart().x), mm(d.GetStart().y)], [mm(d.GetEnd().x), mm(d.GetEnd().y)]])
+    loose = 0
+    while chains:
+        path = chains.pop()
+        while math.dist(path[0], path[-1]) > 0.02 or len(path) < 3:
+            for i, c in enumerate(chains):
+                if min(math.dist(path[-1], c[0]), math.dist(path[-1], c[-1])) <= 0.02:
+                    path += (c if math.dist(path[-1], c[0]) <= 0.02 else c[::-1])[1:]
+                    del chains[i]
+                    break
+            else:
+                loose += 1
+                path = None
+                break
+        if path:
+            polys.append(path[:-1])
+    return [[[round(x, 4), round(y, 4)] for x, y in p] for p in polys if len(p) >= 3], loose
 
 
 def read_board(pcb_path):
@@ -35,10 +89,13 @@ def read_board(pcb_path):
     bb = b.GetBoardEdgesBoundingBox()
 
     kinds = {pcbnew.PAD_ATTRIB_SMD: "smd", pcbnew.PAD_ATTRIB_PTH: "pth", pcbnew.PAD_ATTRIB_NPTH: "npth"}
-    pads, candidates, holes, footprints = [], [], [], []
+    pads, candidates, holes, footprints, jig_fields = [], [], [], [], {}
     for fp in b.GetFootprints():
         ref = fp.GetReference()
         first_pad = len(pads)
+        for f in fp.GetFields():
+            if f.GetName().lower() == JIG_FIELD and f.GetText().strip():
+                jig_fields[ref] = f.GetText().strip()
         for p in fp.Pads():
             kind = kinds.get(p.GetAttribute(), "smd")
             sides = [s for s, layer in (("F", pcbnew.F_Cu), ("B", pcbnew.B_Cu)) if p.IsOnLayer(layer)]
@@ -49,7 +106,8 @@ def read_board(pcb_path):
                        round=p.GetShape() == pcbnew.PAD_SHAPE_CIRCLE, kind=kind, sides=sides, drill=drill)
             pads.append(rec)
             if kind == "npth" or drill >= 2.0:
-                holes.append(dict(ref=ref, x=rec["x"], y=rec["y"], drill=drill, plated=kind == "pth"))
+                holes.append(dict(ref=ref, x=rec["x"], y=rec["y"], drill=drill, plated=kind == "pth",
+                                  net=p.GetNetname()))
             if TP_REF.match(ref):
                 candidates.append(dict(
                     # A footprint keeps its UUID through re-annotation and moves, so decisions follow it.
@@ -61,12 +119,41 @@ def read_board(pcb_path):
         footprints.append(dict(ref=ref, box=[
             min([mm(at.x)] + [p["x"] - p["w"] / 2 for p in own]), min([mm(at.y)] + [p["y"] - p["h"] / 2 for p in own]),
             max([mm(at.x)] + [p["x"] + p["w"] / 2 for p in own]), max([mm(at.y)] + [p["y"] + p["h"] / 2 for p in own])]))
+    cutouts, open_shapes = _closed_shapes(b, pcbnew.Eco1_User)
     candidates.sort(key=lambda c: (int(c["ref"][2:]), c["id"]))
     return dict(
         pcb=os.path.abspath(pcb_path),
         thickness=mm(b.GetDesignSettings().GetBoardThickness()),
         bbox=[mm(bb.GetLeft()), mm(bb.GetTop()), mm(bb.GetRight()), mm(bb.GetBottom())],
-        outlines=outlines, pads=pads, holes=holes, footprints=footprints, candidates=candidates)
+        outlines=outlines, pads=pads, holes=holes, footprints=footprints, candidates=candidates,
+        jig_fields=jig_fields, cutouts=cutouts, open_cutouts=open_shapes)
+
+
+def schematic_jig_fields(pcb_path):
+    """{ref: value of its "Jig" field, "" if it has none} for every symbol in the board's schematic.
+
+    Read from the files, starting at the sheet named like the board, so a hole marked in the
+    schematic counts before the board has been updated from it.
+    """
+    from . import sexpr
+    todo, seen, out = [os.path.splitext(os.path.abspath(pcb_path))[0] + ".kicad_sch"], set(), {}
+    while todo:
+        path = os.path.normpath(todo.pop())
+        if path in seen or not os.path.exists(path):
+            continue
+        seen.add(path)
+        tree = sexpr.loads(open(path, encoding="utf-8").read())
+        for s in sexpr.find(tree, "sheet"):
+            todo += [os.path.join(os.path.dirname(path), p[2]) for p in sexpr.find(s, "property") if p[1] == "Sheetfile"]
+        for s in sexpr.find(tree, "symbol"):
+            props = {p[1].lower(): p[2] for p in sexpr.find(s, "property")}
+            refs = {props.get("reference", "")}   # plus one per instance, for a sheet used more than once
+            for inst in sexpr.find(s, "instances"):
+                for proj in sexpr.find(inst, "project"):
+                    refs |= {sexpr.first(p, "reference")[1] for p in sexpr.find(proj, "path") if sexpr.first(p, "reference")}
+            for ref in refs:
+                out[ref] = props.get(JIG_FIELD, "").strip() or out.get(ref, "")   # a unit without it doesn't clear it
+    return out
 
 
 MAC_KICAD = "/Applications/KiCad/KiCad.app/Contents"
@@ -176,11 +263,20 @@ def read_parts(pcb_path, board):
         if not os.path.exists(out):
             raise RuntimeError("FreeCAD could not read the DUT STEP:\n" + r.stdout + r.stderr)
         boxes = json.load(open(out))
-    thk = board["thickness"]
     board_area = (board["bbox"][2] - board["bbox"][0]) * (board["bbox"][3] - board["bbox"][1])
+
+    def board_sized(b):
+        return (b[3] - b[0]) * (b[4] - b[1]) > 0.9 * board_area and abs(b[2]) < 0.05
+
+    # The STEP is as thick as the stackup's dielectric; the board setting also counts copper and
+    # mask (about 0.1 mm). Any larger gap means the setting is stale, and the stackup is what gets made.
+    step_thk = min((b[5] for b, _ in boxes if board_sized(b)), default=None)
+    if step_thk and abs(step_thk - board["thickness"]) > 0.25:
+        board["thickness_setting"], board["thickness"] = board["thickness"], round(step_thk + 0.1, 3)
+    thk = board["thickness"]
     parts = []
     for (bx0, by0, bz0, bx1, by1, bz1), hull in boxes:
-        is_board = (bx1 - bx0) * (by1 - by0) > 0.9 * board_area and bz0 > -0.05 and bz1 < thk + 0.05
+        is_board = board_sized((bx0, by0, bz0, bx1, by1, bz1)) and bz1 < thk + 0.05
         front, back = max(0.0, bz1 - thk), max(0.0, -bz0)
         if is_board or (front < 0.05 and back < 0.05):
             continue
@@ -205,7 +301,15 @@ def _owner(box, footprints):
 
 
 def load(pcb_path, refresh=False, log=lambda msg: None):
-    """Cached DUT description: read_board() plus `parts`. Re-reads when the board file changes."""
+    """DUT description: read_board() plus `parts` (both cached until the board file changes), and
+    `jig_marks` {ref: Jig field}, where the schematic is read every time and outranks the board."""
+    board = _load_board(pcb_path, refresh, log)
+    marks = dict(board["jig_fields"], **schematic_jig_fields(pcb_path))
+    board["jig_marks"] = {ref: v for ref, v in marks.items() if v}
+    return board
+
+
+def _load_board(pcb_path, refresh, log):
     pcb_path = os.path.abspath(pcb_path)
     st = os.stat(pcb_path)
     key = hashlib.sha1(("%d|%s|%d|%d" % (CACHE_VERSION, pcb_path, st.st_mtime_ns, st.st_size)).encode()).hexdigest()[:16]

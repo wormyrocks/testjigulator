@@ -89,6 +89,10 @@ for i, a in enumerate(bores):
 for pk in plan["pockets"]:
     cutters.append(prism(pk["poly"], pk["floor"] - (EPS if pk["floor"] == 0 else 0), top + EPS))
 
+# Openings the designer drew on the DUT (a cable's way out): right through, floor to top.
+for poly in plan["cutouts"]:
+    cutters.append(prism(poly, -EPS, top + EPS))
+
 # SMTSO nuts: a bore that fits the nut body, then a screw clearance hole to the top.
 nut_r = plan["smtso"]["body_d"] / 2 + pr["bore_clearance"]
 for u, v in plan["nuts"]:
@@ -126,8 +130,12 @@ if plan["lid"]:
         lid_cut += outline(pr["edge_clearance"], top - EPS, dut_top)
     for pk in plan["lid"]["pockets"]:
         lid_cut.append(prism(pk["poly"], min(top, dut_top) - 1, lid_top + 1))
-    for u, v in plan["nuts"]:
+    for poly in plan["cutouts"]:
+        lid_cut.append(prism(poly, min(top, dut_top) - 1, lid_top + 1))
+    for u, v in plan["nuts"][:len(plan["nuts"]) - len(plan["dut_screws"])]:
         lid_cut.append(cyl(u, v, plan["smtso"]["screw_d"] / 2, top - 1, lid_top + 1))
+    for s in plan["dut_screws"]:   # these screw heads sit on the DUT, inside the lid
+        lid_cut.append(cyl(s["u"], s["v"], plan["smtso"]["head_d"] / 2 + 0.5, min(top, dut_top) - 1, lid_top + 1))
     lid, lid_loose = carve(plate, lid_cut)
     bodies["lid"] = lid
     report.update(lid_volume_mm3=round(lid.Volume, 1), loose_pieces=loose + lid_loose,

@@ -46,6 +46,11 @@ def main(argv=None):
     pin = result["pin"]
     print("%d test point(s) selected, pin %s, seat %s mm; %d change(s) since last save, %d error(s)." % (
         len(result["used"]), pin["mpn"] if pin else "none", result["seat_h"], len(changes), errors))
+    h = result["header"]
+    print("DUT %.2f mm thick; %s; header %d pins in %d row(s) of up to %d on %s; jig PCB %.1f × %.1f mm." % (
+        board["thickness"], "screwed down through " + ", ".join(s["ref"] for s in result["screws"]) if result["screws"]
+        else "no holes marked Jig = " + config.JIG_SCREW, result["header"]["pins"], h["rows"], h["cols"], cfg["header"]["edge"],
+        result["jig"][2] - result["jig"][0], result["jig"][3] - result["jig"][1]))
     if a.command == "check":
         return 1 if errors or changes else 0
     if errors:
@@ -93,9 +98,11 @@ def build(cfg, board, result, cfg_path):
     if plan["lid"]:
         print("         lid %.1f mm thick, presses a %.1f mm rim of the board; %.1f cm³" % (
             plan["lid"]["thickness"], plan["lid"]["rim"], rpt["lid_volume_mm3"] / 1000))
-    print("Hardware: %d × %s nut (%s), %d × M3×%d screw, %d × %s (%s)" % (
-        len(plan["nuts"]), plan["smtso"]["mpn"], plan["smtso"]["lcsc"], len(plan["nuts"]), plan["screw_len"],
-        len(plan["pins"]), plan["pin"]["mpn"], plan["pin"]["lcsc"]))
+    print("Hardware: %d × %s nut (%s), %d × %s (%s)" % (
+        len(plan["nuts"]), plan["smtso"]["mpn"], plan["smtso"]["lcsc"], len(plan["pins"]), plan["pin"]["mpn"], plan["pin"]["lcsc"]))
+    for what, count, length, proud in plan["fasteners"]:
+        print("          %d × M3×%d screw %s%s" % (count, length, what, (
+            "; the tip comes %.1f mm out under the jig PCB, so trim it or add feet" % proud) if proud else ""))
     for e in plan["extra_pins"]:
         print("          1 × %s (%s) for hand-placed %s" % (e["pin"]["mpn"], e["pin"]["lcsc"], e["ref"]))
     bad = 0
